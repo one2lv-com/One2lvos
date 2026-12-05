@@ -29,7 +29,7 @@ for _line in open(os.path.join(HERE, ".env")):
         k, v = _line.split("=", 1)
         ENV[k.strip()] = v.strip().strip('"').strip("'")
 # The live reactor process answers with this model (its NVIDIA default; .env's LLM_MODEL is not in its env).
-MODEL = "meta/llama-3.2-90b-vision-instruct"
+MODEL = os.environ.get("LUMENIS_DREAM_MODEL") or ENV.get("LUMENIS_DREAM_MODEL") or "nvidia/nemotron-3.5-super-vl-120b-a12b"  # llama-3.2-90b-vision retired by NVIDIA 2026-11-16 (HTTP 410)
 BASE = "https://integrate.api.nvidia.com/v1"
 KEY = ENV.get("NVIDIA_API_KEY", "")
 

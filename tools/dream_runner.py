@@ -120,6 +120,7 @@ def llm(system, prompt, temperature, max_tokens):
         try:
             r = httpx.post(f"{R.BASE}/chat/completions", headers={"Authorization": f"Bearer {KEY}"}, timeout=150,
                            json={"model": MODEL, "temperature": temperature, "top_p": 0.92, "max_tokens": max_tokens,
+                                 **({"chat_template_kwargs": {"enable_thinking": False}} if MODEL.startswith("nvidia/nemotron") else {}),
                                  "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]})
             if r.status_code == 200:
                 t = (r.json()["choices"][0]["message"].get("content") or "").strip()
