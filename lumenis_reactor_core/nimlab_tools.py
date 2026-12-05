@@ -396,7 +396,7 @@ def h_chat(a):
 def h_embed(a):
     b = _Budget(3)
     c = _client(b)
-    r = c.embed(a["model"], a["texts"], input_type=a.get("input_type"))
+    r = c.embed(a["model"], a["texts"], input_type=a.get("input_type") or "passage")
     extra = {"model": a["model"]}
     if r.ok:
         vecs = r.data or []

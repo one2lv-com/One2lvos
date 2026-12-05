@@ -34,6 +34,7 @@ import httpx
 _RETIRED = {
     "nvidia/nv-embedqa-e5-v5", "nvidia/llama-3.2-nv-embedqa-1b-v2", "nvidia/nv-embed-v1",
     "nvidia/llama-3.2-nemoretriever-300m-embed-v1", "baai/bge-m3",
+    "nvidia/embed-qa-4",  # HTTP 404 on this account
     "nvidia/nemotron-3-embed-1b",  # end of life 2026-11-23T09:00Z (HTTP 410)
 }
 # Live 2048-dim replacements, tried in order when the configured model is gone (404/410).
