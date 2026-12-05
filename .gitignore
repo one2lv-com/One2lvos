@@ -82,7 +82,6 @@ data/config.json
 # Keep the example env files in the repo
 !.env.example
 !.env.production.template
-!.env.master
 
 # Secret-bearing files: never commit these
 **/data/config.json
