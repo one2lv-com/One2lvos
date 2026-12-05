@@ -149,3 +149,6 @@ dream_memory/*.log
 
 # Dream image loop pictures: private dream material, like the dream store (dream_memory/*.db)
 dream_memory/dream_images/
+
+# Build artifacts: ship APKs as release assets, not in git
+releases/One2lvOS-Reactor-debug.apk
