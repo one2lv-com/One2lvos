@@ -844,9 +844,11 @@ def _exec_target(cmd: str):
 
 
 @app.post("/api/terminal")
-async def terminal_exec(body: dict):
-    """Execute a shell command and return stdout/stderr."""
+async def terminal_exec(body: dict, request: Request):
+    """Execute a shell command and return stdout/stderr (owner only)."""
     import subprocess
+    if not _owner_http(request):
+        return JSONResponse({"error": "owner sign-in required"}, status_code=403)
     cmd = body.get("command", "").strip()
     if not cmd:
         return JSONResponse({"error": "No command provided"}, status_code=400)
@@ -887,7 +889,10 @@ async def serve_chat():
 # ── Live Terminal WebSocket ────────────────────────────────────────────────────
 @app.websocket("/ws/terminal")
 async def terminal_ws(ws: WebSocket):
-    """Stream subprocess output in real-time."""
+    """Stream subprocess output in real-time (owner only)."""
+    if not _slash.owner_from_ws(ws.headers, {}):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     process = None
     try:
@@ -1363,6 +1368,140 @@ def _owner_http(request: Request) -> bool:
     if not h.get("cf-connecting-ip"):
         return True
     return bool(h.get("cf-access-jwt-assertion") or h.get("cf-access-authenticated-user-email"))
+
+
+# ── Owner key settings + real PTY terminal (owner only; never echoes secret values) ──
+from lumenis_reactor_core import pty_terminal as _pty
+
+_KEY_FIELDS = ["NVIDIA_API_KEY", "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "ASTRA_DB_API_ENDPOINT",
+               "ASTRA_DB_APPLICATION_TOKEN", "TELEGRAM_BOT_TOKEN", "GEMINI_API_KEY", "ONE2LV_TERMINAL_TOKEN"]
+_KEY_PLAIN = {"LLM_BASE_URL", "LLM_MODEL", "ASTRA_DB_API_ENDPOINT"}   # not secrets: value may be shown
+
+
+def _user_env_path() -> Path:
+    custom = os.environ.get("LUMENIS_ENV_FILE", "").strip()
+    if custom:
+        return Path(custom)
+    if os.environ.get("ONE2LVOS_ANDROID") == "1":
+        return Path(os.environ.get("HOME", ".")) / "one2lv_user.env"
+    return Path(__file__).parent / ".env"
+
+
+def _env_write(updates: dict) -> None:
+    path = _user_env_path()
+    lines = path.read_text().splitlines() if path.exists() else []
+    done = set()
+    out = []
+    for ln in lines:
+        k = ln.split("=", 1)[0].strip().removeprefix("export ").strip() if "=" in ln and not ln.lstrip().startswith("#") else None
+        if k in updates:
+            if k not in done and updates[k] is not None:
+                out.append(f"{k}={updates[k]}")
+            done.add(k)
+        else:
+            out.append(ln)
+    for k, v in updates.items():
+        if k not in done and v is not None:
+            out.append(f"{k}={v}")
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(out) + "\n")
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def _key_status() -> dict:
+    res = {}
+    for k in _KEY_FIELDS:
+        v = os.environ.get(k, "")
+        e = {"set": bool(v)}
+        if v and k in _KEY_PLAIN:
+            e["value"] = v
+        elif v and len(v) >= 12:
+            e["last4"] = v[-4:]
+        res[k] = e
+    return res
+
+
+@app.get("/api/owner/keys")
+async def owner_keys_status(request: Request):
+    if not _owner_http(request):
+        return JSONResponse({"ok": False, "error": "owner sign-in required"}, status_code=403)
+    return JSONResponse({"ok": True, "keys": _key_status(), "env_file": _user_env_path().name,
+                         "note": "Values are never returned for secrets, only set/not set and the last 4 characters."})
+
+
+@app.post("/api/owner/keys")
+async def owner_keys_set(request: Request):
+    """Body {"KEY": "value"}; an empty string removes the key. Written to the private env file (mode 600)
+    and applied to this process's environment. Code that reads a key only at import or start needs a restart."""
+    if not _owner_http(request):
+        return JSONResponse({"ok": False, "error": "owner sign-in required"}, status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "JSON body required"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "JSON object required"}, status_code=400)
+    updates = {}
+    for k, v in body.items():
+        if k not in _KEY_FIELDS:
+            return JSONResponse({"ok": False, "error": f"unknown setting: {k}"}, status_code=400)
+        if not isinstance(v, str) or len(v) > 4096 or any(c in v for c in "\r\n\x00"):
+            return JSONResponse({"ok": False, "error": f"invalid value for {k}"}, status_code=400)
+        updates[k] = v.strip() if v.strip() else None
+    if not updates:
+        return JSONResponse({"ok": False, "error": "nothing to save"}, status_code=400)
+    try:
+        _env_write(updates)
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": f"could not write env file: {type(e).__name__}"}, status_code=500)
+    for k, v in updates.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    return JSONResponse({"ok": True, "saved": sorted(updates), "keys": _key_status(), "env_file": _user_env_path().name,
+                         "restart_note": "Saved and applied to the running reactor where a key is read when used. "
+                                         "Anything that reads a key only at startup (Telegram bot, Discord listener, model clients "
+                                         "built at boot) needs a restart of the reactor"})
+
+
+@app.get("/api/terminal/pty_status")
+async def pty_terminal_status(request: Request):
+    if not _owner_http(request):
+        return JSONResponse({"ok": False, "error": "owner sign-in required"}, status_code=403)
+    st = _pty.status()
+    st["ok"] = True
+    st["runs_on"] = "the machine running this reactor (" + st["host"] + ")"
+    return JSONResponse(st)
+
+
+@app.websocket("/ws/pty")
+async def pty_terminal_ws(ws: WebSocket):
+    """Real PTY shell on the reactor host. Needs ONE2LV_TERMINAL=1 and ONE2LV_TERMINAL_TOKEN, an owner connection,
+    and the token as the first frame."""
+    if not _pty.enabled() or not _slash.owner_from_ws(ws.headers, {}):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+
+    async def recv():
+        try:
+            return await ws.receive_text()
+        except Exception:
+            return None
+    await _pty.serve_session(recv, ws.send_text, require_auth=True)
+    try:
+        await ws.close()
+    except Exception:
+        pass
+
+
+@app.get("/terminal", response_class=HTMLResponse)
+async def serve_terminal():
+    return (Path(__file__).parent / "static" / "terminal.html").read_text()
 
 
 @app.post("/api/tools/system/revert")

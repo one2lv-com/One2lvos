@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lumenis Terminal (real shell)</title>
+<link rel="stylesheet" href="/static/vendor/xterm.css">
+<style>
+ body{margin:0;background:#0b0f1a;color:#cfe;font-family:system-ui,sans-serif;display:flex;flex-direction:column;height:100vh}
+ .bar{padding:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:#111a2e;border-bottom:1px solid #234}
+ input,select,button{background:#0b1222;color:#cfe;border:1px solid #345;border-radius:4px;padding:6px;font-size:14px}
+ button{cursor:pointer}
+ .warn{padding:8px 10px;background:#3a2a05;color:#fd9;font-size:13px;line-height:1.4}
+ #status{font-size:12px;color:#9ab}
+ #term{flex:1;padding:4px;min-height:0}
+</style></head><body>
+<div class="warn"><b>This is a real remote shell, not a simulation.</b> Whatever you type runs as a real process on the machine the
+ server below runs on: with <code>127.0.0.1:8765</code> that is Termux on this phone (inside its Ubuntu if you used the setup script);
+ with "this reactor" it is the machine hosting the reactor. It can read and change anything that account can. It is off unless
+ you turned it on and set a token, and the token is not stored by this page.</div>
+<div class="bar">
+ <select id="mode"><option value="termux">Termux server (this phone)</option><option value="reactor">This reactor (/ws/pty)</option><option value="custom">Custom address</option></select>
+ <input id="addr" size="26" value="ws://127.0.0.1:8765" aria-label="server address">
+ <input id="tok" type="password" placeholder="terminal token" autocomplete="off">
+ <button id="go">Connect</button><button id="stop">Disconnect</button>
+ <button id="termuxBtn" style="display:none">Start Termux server</button>
+ <span id="status">not connected</span>
+</div>
+<div id="term"></div>
+<script src="/static/vendor/xterm.js"></script>
+<script src="/static/vendor/addon-fit.js"></script>
+<script>
+const term=new Terminal({convertEol:false,cursorBlink:true,fontSize:14,theme:{background:'#0b0f1a'}});
+const fit=new FitAddon.FitAddon();term.loadAddon(fit);term.open(document.getElementById('term'));fit.fit();
+const $=id=>document.getElementById(id);let ws=null;
+function setStatus(t){$('status').textContent=t}
+function defaultAddr(){
+  const m=$('mode').value;
+  if(m==='termux')return 'ws://127.0.0.1:'+(localStorage.getItem('o2_term_port')||'8765');
+  if(m==='reactor')return (location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws/pty';
+  return $('addr').value;
+}
+$('mode').onchange=()=>{if($('mode').value!=='custom')$('addr').value=defaultAddr();$('addr').readOnly=$('mode').value!=='custom'};
+$('addr').readOnly=true;
+function send(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o))}
+function connect(){
+  if(ws)try{ws.close()}catch(e){}
+  const url=$('addr').value;const token=$('tok').value;
+  if(!token){setStatus('enter the terminal token');return}
+  term.reset();setStatus('connecting...');
+  try{ws=new WebSocket(url)}catch(e){setStatus('bad address');return}
+  ws.onopen=()=>send({type:'auth',token});
+  ws.onmessage=ev=>{let m;try{m=JSON.parse(ev.data)}catch(e){return}
+    if(m.type==='ready'){setStatus('connected to '+m.host+' ('+m.shell+')');send({type:'resize',cols:term.cols,rows:term.rows});term.focus()}
+    else if(m.type==='output')term.write(m.data);
+    else if(m.type==='exit')setStatus('shell exited (code '+m.code+')');
+    else if(m.type==='error')setStatus('refused: '+m.data)};
+  ws.onclose=()=>{if(/connect/.test($('status').textContent))setStatus('closed (server off, disabled, or not allowed)')};
+  ws.onerror=()=>setStatus('cannot reach server (is it running? terminal disabled?)');
+}
+term.onData(d=>send({type:'input',data:d}));
+window.addEventListener('resize',()=>{fit.fit();send({type:'resize',cols:term.cols,rows:term.rows})});
+$('go').onclick=connect;$('stop').onclick=()=>{if(ws)ws.close();setStatus('not connected')};
+// Optional: only exists inside an APK build whose native side implements the Termux RUN_COMMAND bridge.
+if(window.O2Native&&typeof window.O2Native.startTermuxServer==='function'){
+  $('termuxBtn').style.display='';
+  $('termuxBtn').onclick=()=>{setStatus('asked Termux to start the server (needs allow-external-apps=true in Termux)...');window.O2Native.startTermuxServer()};
+}
+</script></body></html>

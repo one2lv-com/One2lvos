@@ -314,6 +314,13 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);width:100%;h
   <button class="sk-btn" onclick="skill('Describe your current reactor state — pulse count, uptime, temperature, and all active systems.')"><span class="sk-icon">✨</span>Reactor State</button>
   <button class="sk-btn" onclick="skill('Describe the Four Gates architecture of One2lvOS in detail.')"><span class="sk-icon">⬡</span>Four Gates</button>
   <button class="sk-btn" onclick="switchTab('tools')"><span class="sk-icon">◆</span>View All Tools</button>
+  <div class="sk-head">Settings</div>
+  <button class="sk-btn" onclick="openKeys()"><span class="sk-icon">🔑</span>API keys</button>
+
+  <div class="sk-head">Sesame machine</div>
+  <a class="sk-btn" href="https://www.sesame.com/mobile-app-beta/app/01a03f53-ec2c-7000-b628-42d490102e14" target="_blank" rel="noopener noreferrer" style="text-decoration:none" title="Link you supplied for your Sesame agent / VM. I have not verified what it opens; it is not a shell."><span class="sk-icon">🔗</span>Sesame agent / VM link</a>
+  <a class="sk-btn" href="/terminal" target="_blank" rel="noopener" style="text-decoration:none" title="Real PTY shell. Off until ONE2LV_TERMINAL=1 and a token are set."><span class="sk-icon">⌨</span>Real terminal (needs setup)</a>
+  <div style="font-size:.62rem;color:var(--muted);padding:2px 6px">The Sesame link is the one you supplied; it opens Sesame, not a shell. The terminal page is a real remote shell that stays off until you enable it.</div>
 </div>
 
 <!-- CENTER -->
@@ -1037,6 +1044,42 @@ connectTerm();
 sysMsg('Lumenis Reactor Core — Sovereign Interface v3.0 online');
 sysMsg('21 tools across 8 subsystems: Memory · Discord · GitHub · Supabase · System · Network · Terminal · Lobby');
 sysMsg('🔄 Auto-save enabled: working state saved every 10 minutes');
+</script>
+<div id="keys-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:9999;align-items:center;justify-content:center">
+ <div style="background:#0f1424;border:1px solid #345;border-radius:8px;padding:14px;max-width:520px;width:94%;max-height:90vh;overflow:auto;color:#cde;font-size:.8rem">
+  <b>API keys</b>
+  <p style="color:#9ab">Saved to the reactor's private env file on the machine running the reactor (owner only). Values are never shown back: only set / not set and the last 4 characters. Leave a field blank to keep it; type a new value to replace it. Keys read when used apply at once; the Telegram bot, Discord listener and anything built at boot need a reactor restart. Keys are not kept in this page or the browser.</p>
+  <form id="keys-form" autocomplete="off" onsubmit="return false"></form>
+  <div id="keys-msg" style="margin:8px 0;color:#fd9"></div>
+  <button onclick="saveKeys()">Save</button> <button onclick="closeKeys()">Close</button>
+ </div></div>
+<script>
+const KEY_FIELDS=[["NVIDIA_API_KEY","NVIDIA API key",1],["LLM_API_KEY","LLM API key (OpenAI-compatible, e.g. MiniMax)",1],["LLM_BASE_URL","LLM base URL",0],["LLM_MODEL","LLM model",0],["ASTRA_DB_API_ENDPOINT","Astra endpoint",0],["ASTRA_DB_APPLICATION_TOKEN","Astra token",1],["TELEGRAM_BOT_TOKEN","Telegram bot token",1],["GEMINI_API_KEY","Gemini key",1],["ONE2LV_TERMINAL_TOKEN","Terminal token (for the real terminal)",1]];
+function kmsg(t){document.getElementById('keys-msg').textContent=t}
+async function openKeys(){
+  const f=document.getElementById('keys-form');f.innerHTML='';
+  document.getElementById('keys-modal').style.display='flex';kmsg('loading...');
+  let st={};
+  try{const r=await fetch('/api/owner/keys');if(!r.ok){kmsg(r.status===403?'Owner sign-in required.':'Could not load ('+r.status+')');return}st=(await r.json()).keys||{};kmsg('')}catch(e){kmsg('Could not reach the reactor.');return}
+  for(const [k,label,secret] of KEY_FIELDS){
+    const d=document.createElement('div');d.style.margin='6px 0';
+    const e=st[k]||{};
+    const hint=e.set?('set'+(e.last4?' (…'+e.last4+')':'')):'not set';
+    const l=document.createElement('label');l.textContent=label+' — '+hint;l.style.display='block';
+    const i=document.createElement('input');i.name=k;i.type=secret?'password':'text';i.autocomplete='off';i.style.cssText='width:100%;box-sizing:border-box;background:#0b1222;color:#cfe;border:1px solid #345;padding:6px';
+    if(!secret&&e.value)i.placeholder=e.value;
+    d.append(l,i);f.append(d);
+  }
+}
+function closeKeys(){const f=document.getElementById('keys-form');f.reset();f.innerHTML='';document.getElementById('keys-modal').style.display='none'}
+async function saveKeys(){
+  const body={};for(const i of document.querySelectorAll('#keys-form input')){if(i.value.trim())body[i.name]=i.value.trim()}
+  if(!Object.keys(body).length){kmsg('Nothing to save.');return}
+  try{const r=await fetch('/api/owner/keys',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const j=await r.json();
+    if(r.ok){const m='Saved: '+j.saved.join(', ')+'. '+j.restart_note;await openKeys();kmsg(m)}else kmsg('Not saved: '+(j.error||r.status));
+  }catch(e){kmsg('Could not reach the reactor.')}
+}
 </script>
 </body>
 </html>
