@@ -26,7 +26,9 @@ pkill -f "cloudflared tunnel .*run" 2>/dev/null || true
 sleep 1
 
 # Pass the token through the environment so it never shows in `ps`.
-TUNNEL_TOKEN="$CLOUDFLARE_TUNNEL_TOKEN" nohup "$CLOUDFLARED" tunnel --no-autoupdate run \
+# cloudflared logs every CLOUDFLARE_* variable in plain text at startup (only TUNNEL_TOKEN
+# is masked), so drop CLOUDFLARE_TUNNEL_TOKEN from its environment to keep it out of the log.
+TUNNEL_TOKEN="$CLOUDFLARE_TUNNEL_TOKEN" nohup env -u CLOUDFLARE_TUNNEL_TOKEN "$CLOUDFLARED" tunnel --no-autoupdate run \
     > "$ROOT_DIR/logs/cloudflared.log" 2>&1 &
 echo $! > "$ROOT_DIR/logs/cloudflared.pid"
 echo "cloudflared started (PID $(cat "$ROOT_DIR/logs/cloudflared.pid"))"
