@@ -1081,5 +1081,19 @@ async function saveKeys(){
   }catch(e){kmsg('Could not reach the reactor.')}
 }
 </script>
+<script>
+// Inside the One2lvOS desktop (framed), external links open in the desktop's own browser window.
+(function () {
+  if (window.parent === window) return;
+  document.addEventListener('click', function (ev) {
+    var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (!a || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    var u; try { u = new URL(a.href, location.href); } catch (e) { return; }
+    if (!/^https?:$/.test(u.protocol) || u.host === location.host) return;
+    ev.preventDefault();
+    window.parent.postMessage({ type: 'o2-open-url', url: u.href }, location.origin);
+  }, true);
+})();
+</script>
 </body>
 </html>

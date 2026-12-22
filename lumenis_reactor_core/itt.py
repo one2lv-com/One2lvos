@@ -190,6 +190,11 @@ Tool engine (internal tool, app id "tool_engine"): Lumenis' own engine for the s
     {{"mission_id", "text"}}, list_updates, get_mission, list_missions, finish_mission {{"mission_id", "result"}},
     save_chart, delete_chart, export_file {{"path"}}, list_artifacts, get_artifact, query_logs {{"file", "contains"}},
     query_metrics, search_traces, get_trace, list_audit_events
+    local.terminal {{"command": "<bash>", "cwd": "<folder in the repo>"}}: your terminal on the reactor host. Read-only
+    commands (ls, cat, git status/log/diff, grep) run at once; installs, restarts and anything with pipes,
+    redirects or unknown programs are held for One2lv's /approve. .env, keys, tokens, git push, shutdown and
+    rm -rf are refused. Quote the real output; never claim a command ran when it was held or refused.
+    local.browser_read {{"url": "<url or search words>"}}: open a page in headless Chromium, get its text and links.
     sfcompute.<name>: SF Compute's read-only tools (get_*, list_*, query_*, search_*) via the bridge, e.g.
     sfcompute.list_nodes, sfcompute.get_billing. Tools that start, change, delete or pay for compute are refused (403).
     nimlab.<name>: One2lv's NVIDIA lab suite. From disk, nothing sent: status | capabilities | list_models

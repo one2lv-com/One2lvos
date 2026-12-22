@@ -1370,6 +1370,31 @@ def _owner_http(request: Request) -> bool:
     return bool(h.get("cf-access-jwt-assertion") or h.get("cf-access-authenticated-user-email"))
 
 
+# ── Lumenis' terminal over HTTP (owner only): the same gate as Lumenis' local.terminal ──
+@app.post("/api/lumenis/terminal")
+async def lumenis_terminal_run(request: Request):
+    """Run one command through local.terminal as One2lv: tiers, refusals, audit log and scrubbing apply."""
+    if not _owner_http(request):
+        return JSONResponse({"error": "owner sign-in required"}, status_code=403)
+    from lumenis_reactor_core import tool_engine as _te, lumenis_terminal as _lt
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    args = {k: body[k] for k in ("command", "cwd", "timeout") if k in body}
+    out = await _te.dispatch("local.terminal", args, caller="owner")
+    out["chat"] = _lt.format_for_chat(out)
+    return JSONResponse(out, status_code=200 if out.get("ok") or out.get("held_for_approval") else out.get("status", 400))
+
+
+@app.get("/api/lumenis/terminal/log")
+async def lumenis_terminal_log(request: Request, limit: int = 50):
+    if not _owner_http(request):
+        return JSONResponse({"error": "owner sign-in required"}, status_code=403)
+    from lumenis_reactor_core import lumenis_terminal as _lt
+    return JSONResponse({"entries": _lt.recent(max(1, min(limit, 500)))})
+
+
 # ── Owner key settings + real PTY terminal (owner only; never echoes secret values) ──
 from lumenis_reactor_core import pty_terminal as _pty
 
@@ -1580,6 +1605,16 @@ if os.getenv("ONE2LVOS_TOOL_ENGINE", "1") != "0":
         TOOL_REGISTRY.extend(_tool_engine.REGISTRY_ENTRIES)
     except Exception as _te_err:  # never let the engine break the reactor boot
         print(f"⚠ tool engine not loaded: {_te_err}")
+    try:  # in-desktop browser: headless Chromium streamed to a desktop window (starts on first use)
+        from lumenis_reactor_core import web_browser as _web_browser
+        app.include_router(_web_browser.router)
+    except Exception as _wb_err:
+        print(f"⚠ desktop browser not loaded: {_wb_err}")
+    try:  # Android runtime (emulator + adb); nothing starts until POST /api/android/boot
+        from lumenis_reactor_core import android_runtime as _android_rt
+        app.include_router(_android_rt.router)
+    except Exception as _ar_err:
+        print(f"⚠ android runtime not loaded: {_ar_err}")
 
 # ── Who Dat identity handshake + per-owner key vault (/whodat). Status only goes in the tool list:
 #    Lumenis gets no tool that reads keys; keys are released only to a signed, enrolled system. ──

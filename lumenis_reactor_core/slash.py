@@ -12,6 +12,8 @@ They are instant, use no model, and answer from real checks only.
   /status                     live status from real checks                 (owner)
   /approvals                  tool calls held for approval                 (owner)
   /approve <id> [code] | /deny <id>                                         (owner)
+  /term <command>             run a shell command on the reactor host via local.terminal   (owner)
+  /browse <url or words>      read a web page with the reactor's headless Chromium         (owner)
   /ai-lobby [status|agents|rooms|start|broadcast <text>]                    (status for all; start, broadcast owner)
   /revert [tags|preview [tag]|confirm <code>|undo <branch>]                (owner, lumenis-chat only)
   /coach, /match, /drill      gaming coach (see gaming.py)
@@ -34,9 +36,9 @@ from . import soul as _soul
 
 REPO = Path(__file__).resolve().parent.parent
 LOBBY = os.environ.get("O2_LOBBY_URL", "http://127.0.0.1:8006")
-OWNER_ONLY = {"/status", "/approvals", "/approve", "/deny", "/revert"}
+OWNER_ONLY = {"/status", "/approvals", "/approve", "/deny", "/revert", "/term", "/browse"}
 COMMANDS = ("/help", "/soul", "/memory", "/skills", "/status", "/approvals", "/approve", "/deny",
-            "/ai-lobby", "/revert", "/coach", "/match", "/drill")
+            "/ai-lobby", "/revert", "/coach", "/match", "/drill", "/term", "/browse")
 
 
 def is_command(text: str) -> bool:
@@ -184,8 +186,24 @@ async def handle(text: str, owner: bool, compass=None, channel: str = "chat") ->
         if cmd == "/help":
             return ("Commands: /soul, /memory [words], /skills, /ai-lobby [status|agents|rooms]"
                     + (", /status, /memory compile, /memory verify <id>, /approvals, /approve <id> [code], "
-                       "/deny <id>, /ai-lobby start|broadcast <text>, /revert (lumenis-chat only), /coach, "
-                       "/match, /drill" if owner else ""))
+                       "/deny <id>, /term <command>, /browse <url>, /ai-lobby start|broadcast <text>, "
+                       "/revert (lumenis-chat only), /coach, /match, /drill" if owner else ""))
+        if cmd == "/term":
+            from . import tool_engine as te, lumenis_terminal as lt
+            command = text.strip()[len(parts[0]):].strip()
+            if not command:
+                return "Usage: /term <command>   (runs in the repo folder on the reactor host; see /term-rules in the docstring)"
+            out = await te.dispatch("local.terminal", {"command": command}, caller="owner")
+            return lt.format_for_chat(out)
+        if cmd == "/browse":
+            import asyncio as _aio
+            from . import web_browser as wb
+            if not args:
+                return "Usage: /browse <url or words to search>"
+            r = await _aio.to_thread(wb.read_page, " ".join(args), 3000)
+            links = "\n".join(f"- {l['text'] or l['href']}: {l['href']}" for l in r["links"][:8])
+            return (f"{r['title']} ({r['url']}, HTTP {r['status']})\n\n{r['text']}"
+                    + ("\n... (cut)" if r["truncated"] else "") + (f"\n\nLinks:\n{links}" if links else ""))
         if cmd == "/soul":
             return ("Soul rules (layer L0, memory_layers/SOUL.md" + ("" if _soul.loaded() else ", FILE MISSING: "
                     "fallback rules") + "):\n" + _soul.rules())
@@ -245,6 +263,9 @@ async def handle(text: str, owner: bool, compass=None, channel: str = "chat") ->
             if out.get("decision") == "denied":
                 return f"Denied {args[0]}; nothing ran."
             r = out.get("result", {})
+            if r.get("tool") == "local.terminal":
+                from . import lumenis_terminal as lt
+                return f"Approved {args[0]}.\n" + lt.format_for_chat(r)
             return (f"Approved {args[0]}: {r.get('tool')} ran, ok={r.get('ok')}, status {r.get('status')}.\n"
                     + str(r.get("result") if r.get("ok") else r.get("error"))[:1500])
         if cmd == "/ai-lobby":

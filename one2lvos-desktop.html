@@ -1157,8 +1157,243 @@
                             <div id="mt-repo">loading...</div>
                         </div>
                     </div>`
+            },
+            'web-browser': {
+                name: 'Browser',
+                icon: 'fab fa-chrome',
+                color: 'text-blue-500',
+                width: 1000,
+                height: 680,
+                onOpen: () => setTimeout(wbInit, 60),
+                onClose: () => wbClose(),
+                content: `
+                    <div style="display:flex;flex-direction:column;width:100%;height:100%;background:#f1f3f4;font-family:system-ui,sans-serif">
+                        <form id="wb-bar" style="display:flex;gap:4px;align-items:center;padding:5px 6px;background:#fff;border-bottom:1px solid #dadce0;flex-shrink:0">
+                            <button type="button" title="Back" onclick="wbAct('back')" class="wb-b"><i class="fas fa-arrow-left"></i></button>
+                            <button type="button" title="Forward" onclick="wbAct('forward')" class="wb-b"><i class="fas fa-arrow-right"></i></button>
+                            <button type="button" title="Reload" onclick="wbAct('reload')" class="wb-b"><i class="fas fa-redo"></i></button>
+                            <button type="button" title="Google" onclick="wbAct('home')" class="wb-b"><i class="fas fa-home"></i></button>
+                            <input id="wb-url" autocomplete="off" spellcheck="false" placeholder="Search Google or type a URL" style="flex:1;min-width:0;padding:5px 12px;border-radius:16px;border:1px solid #dadce0;background:#f1f3f4;font-size:13px;outline:none">
+                            <button type="button" title="Send page text to Lumenis Chat" onclick="wbToChat()" class="wb-b"><i class="fas fa-brain"></i></button>
+                            <button type="button" title="Open outside the desktop" onclick="wbExternal()" class="wb-b"><i class="fas fa-external-link-alt"></i></button>
+                        </form>
+                        <div id="wb-status" style="font-size:11px;color:#5f6368;padding:2px 8px;background:#fff;border-bottom:1px solid #eee;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0">Starting the reactor's browser...</div>
+                        <div id="wb-view" tabindex="0" style="flex:1;position:relative;overflow:hidden;background:#fff;outline:none;cursor:default">
+                            <img id="wb-img" alt="" draggable="false" style="position:absolute;left:0;top:0;width:100%;height:100%;object-fit:fill;user-select:none">
+                        </div>
+                    </div>
+                    <style>.wb-b{width:28px;height:28px;border-radius:50%;color:#5f6368;font-size:12px}.wb-b:hover{background:#e8eaed}</style>`
+            },
+            'android': {
+                name: 'Android',
+                icon: 'fab fa-android',
+                color: 'text-green-500',
+                width: 760,
+                height: 640,
+                onOpen: () => setTimeout(anInit, 60),
+                onClose: () => { clearInterval(AN.timer); AN.timer = 0; },
+                content: `
+                    <div style="display:flex;width:100%;height:100%;background:#111;color:#ddd;font:12px system-ui,sans-serif">
+                        <div style="width:300px;padding:10px;overflow:auto;border-right:1px solid #333;display:flex;flex-direction:column;gap:8px">
+                            <div style="color:#7d7;font-weight:bold">Android on the reactor host</div>
+                            <div id="an-status" style="white-space:pre-wrap;color:#aaa">checking...</div>
+                            <div style="display:flex;gap:6px"><button class="an-b" onclick="anPost('/boot')">Boot</button><button class="an-b" onclick="anPost('/stop')">Stop</button><button class="an-b" onclick="anRefresh()">Refresh</button></div>
+                            <div style="color:#7d7;font-weight:bold;margin-top:6px">Install APK</div>
+                            <input id="an-path" placeholder="path on the reactor host, e.g. ~/app.apk" style="background:#222;border:1px solid #444;color:#eee;padding:4px 6px">
+                            <button class="an-b" onclick="anInstallPath()">Install from path</button>
+                            <input id="an-file" type="file" accept=".apk" style="font-size:11px">
+                            <button class="an-b" onclick="anUpload()">Upload and install</button>
+                            <div id="an-job" style="white-space:pre-wrap;color:#fd9"></div>
+                            <div style="color:#7d7;font-weight:bold;margin-top:6px">Installed apps <a href="#" onclick="anPkgs();return false" style="color:#8af">list</a></div>
+                            <div id="an-pkgs"></div>
+                        </div>
+                        <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:8px;gap:6px">
+                            <img id="an-screen" alt="Android screen (boot first)" style="max-width:100%;max-height:calc(100% - 40px);border:1px solid #333;cursor:pointer;background:#000">
+                            <div style="display:flex;gap:6px"><button class="an-b" onclick="anKey('KEYCODE_BACK')">Back</button><button class="an-b" onclick="anKey('KEYCODE_HOME')">Home</button><button class="an-b" onclick="anKey('KEYCODE_APP_SWITCH')">Apps</button><button class="an-b" onclick="anShot()">Screenshot</button></div>
+                        </div>
+                    </div>
+                    <style>.an-b{background:#263;border:1px solid #3a5;color:#efe;padding:3px 10px;border-radius:4px}.an-b:hover{background:#384}</style>`
             }
         };
+
+        // ── Android panel: android_runtime.py (emulator + adb on the reactor host) ──
+        const AN = { timer: 0, booted: false };
+        function anApi(path, opts) {
+            return fetch('/api/android' + path, opts || {}).then(r => r.json().then(j => { if (!r.ok && r.status !== 202) throw new Error(j.error || j.detail || ('HTTP ' + r.status)); return j; }));
+        }
+        function anSet(id, t) { const e = document.getElementById(id); if (e) e.textContent = t; }
+        function anRefresh() {
+            return anApi('/status').then(s => {
+                AN.booted = s.booted;
+                anSet('an-status', (s.emulator_running ? (s.booted ? 'Booted' : 'Booting...') : 'Stopped') +
+                    (s.device ? ' — ' + s.device : '') + (s.android ? `\nAndroid ${s.android} (SDK ${s.sdk}), ${s.abi}` : '') +
+                    '\n' + s.acceleration + (s.emulator_installed ? '' : '\nEmulator not installed: ' + s.emulator));
+                if (s.booted) anShot();
+            }).catch(e => anSet('an-status', 'Error: ' + e.message));
+        }
+        function anInit() { anRefresh(); clearInterval(AN.timer); AN.timer = setInterval(anRefresh, 15000);
+            const img = document.getElementById('an-screen');
+            img.addEventListener('click', ev => { if (!AN.booted || !img.naturalWidth) return; const r = img.getBoundingClientRect();
+                anApi('/tap', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x: (ev.clientX - r.left) * img.naturalWidth / r.width, y: (ev.clientY - r.top) * img.naturalHeight / r.height }) }).then(() => setTimeout(anShot, 1500)); });
+        }
+        function anShot() { const img = document.getElementById('an-screen'); if (img && AN.booted) img.src = '/api/android/screen.png?t=' + Date.now(); }
+        function anKey(k) { anApi('/key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: k }) }).then(() => setTimeout(anShot, 1500)).catch(e => anSet('an-job', e.message)); }
+        function anPost(p) { anSet('an-status', p === '/boot' ? 'Starting (software emulation: several minutes)...' : 'Stopping...'); anApi(p, { method: 'POST' }).then(anRefresh).catch(e => anSet('an-status', 'Error: ' + e.message)); }
+        function anJob(j) {
+            anSet('an-job', 'Installing ' + j.apk + '... (can take minutes)');
+            const poll = () => anApi('/jobs/' + j.id).then(s => {
+                if (s.state === 'running') return setTimeout(poll, 5000);
+                const r = s.result || {};
+                anSet('an-job', s.state === 'failed' ? 'Failed: ' + s.error : (r.ok ? 'Installed ' + (r.apk.package || r.apk.file) : 'Not installed: ' + (r.error_code || '') + '\n' + r.adb_output));
+                if (r.ok) anPkgs();
+            });
+            poll();
+        }
+        function anInstallPath() { const p = document.getElementById('an-path').value.trim(); if (!p) return;
+            anApi('/install?path=' + encodeURIComponent(p), { method: 'POST' }).then(anJob).catch(e => anSet('an-job', e.message)); }
+        function anUpload() { const f = document.getElementById('an-file').files[0]; if (!f) return;
+            anSet('an-job', 'Uploading ' + f.name + '...');
+            anApi('/install?name=' + encodeURIComponent(f.name), { method: 'POST', body: f }).then(anJob).catch(e => anSet('an-job', e.message)); }
+        function anPkgs() {
+            anApi('/packages').then(r => { const box = document.getElementById('an-pkgs'); if (!box) return; box.textContent = '';
+                if (!r.packages.length) box.textContent = '(no apps installed by you yet)';
+                r.packages.forEach(p => { const d = document.createElement('div'); d.style.cssText = 'display:flex;justify-content:space-between;gap:4px;padding:2px 0';
+                    const n = document.createElement('span'); n.textContent = p; n.style.cssText = 'overflow:hidden;text-overflow:ellipsis';
+                    const b = document.createElement('button'); b.className = 'an-b'; b.textContent = 'Open';
+                    b.onclick = () => anApi('/launch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ package: p }) }).then(() => setTimeout(anShot, 4000)).catch(e => anSet('an-job', e.message));
+                    d.append(n, b); box.appendChild(d); });
+            }).catch(e => anSet('an-pkgs', e.message));
+        }
+
+        // ── Desktop browser: a real Chromium on the reactor host (web_browser.py), streamed as frames ──
+        // Google and most big sites refuse to be framed, so pages are rendered server-side and the window
+        // sends clicks, typing and scrolling back. External links anywhere in the desktop open here.
+        const WB = { sid: null, timer: 0, busy: false, pending: null, url: '', title: '', w: 0, h: 0 };
+        const _o2NativeOpen = window.open.bind(window);
+        function wbApi(path, body, method) {
+            return fetch('/api/browser' + path, { method: method || (body ? 'POST' : 'GET'),
+                headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
+                .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || j.detail || ('HTTP ' + r.status)); return j; }));
+        }
+        function wbStatus(t) { const s = document.getElementById('wb-status'); if (s) s.textContent = t; }
+        function wbState(st) {
+            if (!st) return;
+            WB.url = st.url || WB.url; WB.title = st.title || ''; WB.w = st.width || WB.w; WB.h = st.height || WB.h;
+            const u = document.getElementById('wb-url');
+            if (u && document.activeElement !== u) u.value = WB.url;
+            wbStatus(st.error ? ('Could not load: ' + st.error) : ((WB.title ? WB.title + ' — ' : '') + WB.url));
+            wbFrame();
+        }
+        function wbFrame() {
+            const img = document.getElementById('wb-img');
+            if (!img || !WB.sid) return;
+            img.src = '/api/browser/' + WB.sid + '/frame.jpg?t=' + Date.now();
+        }
+        function wbFail(e) {
+            const msg = String(e && e.message || e);
+            if (/closed|unknown/.test(msg)) { WB.sid = null; wbStatus('Browser window was closed after being idle. Reopening...'); wbStart(WB.url || null); return; }
+            wbStatus('Browser error: ' + msg);
+        }
+        function wbSize() {
+            const v = document.getElementById('wb-view');
+            return v ? { width: Math.max(320, Math.round(v.clientWidth)), height: Math.max(240, Math.round(v.clientHeight)) } : {};
+        }
+        function wbStart(url) {
+            const sz = wbSize();
+            wbStatus('Opening ' + (url || 'Google') + ' in the reactor\'s Chromium...');
+            return wbApi('/session', { url: url || null, width: sz.width, height: sz.height })
+                .then(st => { WB.sid = st.sid; wbState(st); }).catch(e => wbStatus('Browser not available: ' + (e.message || e)));
+        }
+        function wbInit() {
+            const view = document.getElementById('wb-view'), img = document.getElementById('wb-img');
+            if (!view || view.dataset.ready) return;
+            view.dataset.ready = '1';
+            document.getElementById('wb-bar').addEventListener('submit', ev => { ev.preventDefault(); wbGo(document.getElementById('wb-url').value); });
+            const pt = ev => { const r = img.getBoundingClientRect(); return { x: (ev.clientX - r.left) * (WB.w || r.width) / r.width, y: (ev.clientY - r.top) * (WB.h || r.height) / r.height }; };
+            img.addEventListener('click', ev => { view.focus(); const p = pt(ev); wbSend('/click', { x: p.x, y: p.y }); });
+            img.addEventListener('dblclick', ev => { const p = pt(ev); wbSend('/click', { x: p.x, y: p.y, double: true }); });
+            img.addEventListener('contextmenu', ev => { ev.preventDefault(); const p = pt(ev); wbSend('/click', { x: p.x, y: p.y, button: 'right' }); });
+            view.addEventListener('wheel', ev => { ev.preventDefault(); wbSend('/scroll', { dx: ev.deltaX, dy: ev.deltaY }); }, { passive: false });
+            view.addEventListener('keydown', ev => {
+                if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+                ev.preventDefault();
+                if (ev.key.length === 1) wbSend('/type', { text: ev.key });
+                else if (/^[A-Za-z0-9]+$/.test(ev.key)) wbSend('/key', { key: ev.key });
+            });
+            view.addEventListener('paste', ev => { const t = (ev.clipboardData || window.clipboardData).getData('text'); if (t) wbSend('/type', { text: t }); });
+            let rt = 0;
+            new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(() => { if (WB.sid) wbSend('/resize', wbSize()); }, 300); }).observe(view);
+            WB.timer = setInterval(() => { if (WB.sid && !WB.busy && !document.hidden) wbFrame(); }, 1500);
+            const first = WB.pending; WB.pending = null;
+            wbStart(first);
+        }
+        function wbSend(path, body) {
+            if (!WB.sid) return Promise.resolve();
+            WB.busy = true;
+            return wbApi('/' + WB.sid + path, body || {}).then(wbState).catch(wbFail).finally(() => { WB.busy = false; });
+        }
+        function wbGo(text) { if (!WB.sid) return wbStart(text); wbStatus('Loading ' + text + '...'); return wbSend('/navigate', { url: text }); }
+        function wbAct(a) { wbStatus(a === 'home' ? 'Google...' : a + '...'); return wbSend('/' + a); }
+        function wbExternal() { if (WB.url) _o2NativeOpen(WB.url, '_blank', 'noopener,noreferrer'); }
+        function wbToChat() {
+            if (!WB.sid) return;
+            wbApi('/' + WB.sid + '/text').then(t => {
+                openApp('lumenis-chat');
+                setTimeout(() => { const i = document.getElementById('lc-inp'); if (i) { i.value = 'Page: ' + t.title + ' (' + t.url + ')\n\n' + t.text.slice(0, 4000); i.focus(); } }, 400);
+            }).catch(wbFail);
+        }
+        function wbClose() {
+            clearInterval(WB.timer); WB.timer = 0;
+            if (WB.sid) fetch('/api/browser/' + WB.sid, { method: 'DELETE' }).catch(() => {});
+            WB.sid = null;
+        }
+        function o2IsExternal(href) {
+            try { const u = new URL(href, location.href); return /^https?:$/.test(u.protocol) && u.host !== location.host; } catch (e) { return false; }
+        }
+        // Open a URL in the desktop browser window.
+        function o2OpenUrl(url) {
+            if (apps['web-browser'] && openApps['web-browser'] && WB.sid) { openApp('web-browser'); wbGo(url); return; }
+            WB.pending = url;
+            openApp('web-browser');
+        }
+        // External links and window.open() calls anywhere in the desktop stay inside it.
+        document.addEventListener('click', ev => {
+            const a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+            if (!a || ev.defaultPrevented || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+            if (a.dataset.external === '1' || !o2IsExternal(a.href)) return;
+            ev.preventDefault();
+            o2OpenUrl(a.href);
+        }, true);
+        window.open = function (url, target, features) {
+            if (url && o2IsExternal(String(url))) { o2OpenUrl(String(url)); return null; }
+            return _o2NativeOpen(url, target, features);
+        };
+        // Pages framed in the desktop (lumenis-chat.html and others) ask the desktop to open links here.
+        window.addEventListener('message', ev => {
+            const m = ev.data;
+            if (ev.origin === location.origin && m && m.type === 'o2-open-url' && typeof m.url === 'string' && o2IsExternal(m.url)) o2OpenUrl(m.url);
+        });
+        // Turn plain URLs in a chat bubble into links (which then open in the desktop browser).
+        function o2Linkify(el) {
+            const text = el.textContent || '';
+            const re = /https?:\/\/[^\s<>"'`)\]]+/g;
+            if (!re.test(text)) return;
+            re.lastIndex = 0;
+            const frag = document.createDocumentFragment();
+            let last = 0, m;
+            while ((m = re.exec(text))) {
+                let u = m[0].replace(/[.,;:!?]+$/, '');
+                frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+                const a = document.createElement('a');
+                a.href = u; a.textContent = u; a.rel = 'noopener noreferrer';
+                a.style.cssText = 'color:#00f0ff;text-decoration:underline';
+                frag.appendChild(a);
+                last = m.index + u.length;
+            }
+            frag.appendChild(document.createTextNode(text.slice(last)));
+            el.textContent = '';
+            el.appendChild(frag);
+        }
 
         // ── Council Live + Master Terminal shared ──
         const CL_SEATS = ['sentinel','navigator','witness','forge','oracle','weaver','hermes','architect','gambit'];
@@ -2645,6 +2880,7 @@
                  isSys  ? 'background:rgba(255,0,212,.05);border:1px solid rgba(255,0,212,.18);border-radius:7px;color:#5a6a88;font-size:.72rem;padding:5px 14px;text-align:center' :
                           'background:#160a2e;border:1px solid rgba(0,240,255,.13);border-radius:2px 11px 11px 11px');
             bubble.textContent = text || '';
+            if (!isUser) o2Linkify(bubble);
             if (!isSys) wrap.appendChild(lbl);
             wrap.appendChild(bubble);
             box.appendChild(wrap);
@@ -2689,6 +2925,7 @@
                         lcSetDot('on');
                         const ty = document.getElementById('lc-typing');
                         if (ty) ty.style.display = 'none';
+                        if (_lcAiEl) o2Linkify(_lcAiEl);
                         _lcAiEl = null;
                         document.querySelectorAll('#lc-chips .lc-chip').forEach(c => lcChip(c.dataset.seat, false));
                     } else if (t === 'seat_activity') {
