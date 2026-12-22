@@ -681,6 +681,44 @@ for _n, _lvl in ((0, "local_read"), (1, "local_write"), (2, "local_write"), (3, 
         f"Run one L{_n} supervisor (Autonomis) shell command, without a shell, in the repo folder.")
 
 
+# ── Lumenis' terminal and web reader (lumenis_terminal.py, web_browser.py) ─────────────────────────────
+# local.terminal's tier comes from the command itself (ARG_TIERS), not from the tool name, and commands that
+# are never allowed are refused before anything is held or run.
+def _terminal_tool(a):
+    from . import lumenis_terminal
+    return lumenis_terminal.tool(a)
+
+
+def _browser_read_tool(a):
+    from . import web_browser
+    return web_browser.read_page(str(a.get("url", "")), max_chars=int(a.get("max_chars") or 8000))
+
+
+LOCAL_TOOLS["terminal"] = (
+    _terminal_tool, "local_write",
+    _obj({"command": _S, "cwd": _S, "timeout": {"type": "number"}, "_caller": _S}, ["command"]),
+    "Run a shell command (bash) on the reactor host in the repo folder: L0-L1 run, L2 held for One2lv, "
+    "L3 held + confirmation; .env/keys, git push, shutdown and rm -rf / are refused. Output capped, secrets scrubbed.")
+LOCAL_TOOLS["browser_read"] = (
+    _browser_read_tool, "remote_read", _obj({"url": _S, "max_chars": _I}, ["url"]),
+    "Open a web page in the reactor's headless Chromium and return its title, final URL, text and links.")
+
+
+def _terminal_tier(args: Dict[str, Any]) -> int:
+    from . import lumenis_terminal
+    return lumenis_terminal.classify(str((args or {}).get("command", "")))[0]
+
+
+def _terminal_refused(args: Dict[str, Any]) -> Optional[str]:
+    from . import lumenis_terminal
+    return lumenis_terminal.refused(str((args or {}).get("command", "")))
+
+
+ARG_TIERS: Dict[str, Callable[[Dict[str, Any]], int]] = {"local.terminal": _terminal_tier}
+ARG_REFUSE: Dict[str, Callable[[Dict[str, Any]], Optional[str]]] = {"local.terminal": _terminal_refused}
+CALLER_NAMES = {"council": "lumenis", "http": "one2lv", "owner": "one2lv", "autonomis": "autonomis"}
+
+
 # ── Dispatcher ─────────────────────────────────────────────────────────────────────────────
 
 def summarize_kinds() -> Dict[str, int]:
@@ -790,9 +828,12 @@ TIER_OVERRIDES = {"local.delete_chart": 3, "engine.rollback_catalog": 1, "engine
 APPROVAL_TTL = 24 * 3600
 
 
-def tier_of(name: str) -> int:
-    """Risk tier of a tool by name, without running it. Unknown tools count as L3."""
+def tier_of(name: str, args: Optional[Dict[str, Any]] = None) -> int:
+    """Risk tier of a tool by name (and, for ARG_TIERS tools, its arguments), without running it.
+    Unknown tools count as L3."""
     name = name.strip()
+    if name in ARG_TIERS:
+        return ARG_TIERS[name](args or {}) if args is not None else 3
     if name in TIER_OVERRIDES:
         return TIER_OVERRIDES[name]
     ns, _, bare = name.rpartition(".")
@@ -880,7 +921,21 @@ async def dispatch(name: str, args: Optional[Dict[str, Any]] = None, fresh: bool
     """Risk-tier gate in front of _dispatch_inner. Logs the intent first, then runs or holds the call."""
     args = dict(args or {})
     args.pop("tool", None)
-    tier = tier_of(name)
+    name = name.strip()
+    if name in ARG_TIERS:
+        if caller != "owner_approved" or not args.get("_caller"):
+            args["_caller"] = CALLER_NAMES.get(caller, caller)
+        why = ARG_REFUSE[name](args) if name in ARG_REFUSE else None
+        if why:
+            _intent(name, 3, caller, args, "refused")
+            from . import lumenis_terminal
+            lumenis_terminal.audit({"caller": args["_caller"], "command": args.get("command", ""),
+                                    "tier": "L3", "decision": "refused", "why": why})
+            tid = _trace(name, "refused", "refused", "none", False, 403, args, f"refused: {why}", time.time(), caller)
+            return {"ok": False, "tool": name, "kind": "refused", "level": "refused", "source": "none",
+                    "status": 403, "tier": "L3", "refused": True, "error": f"refused: {why}; nothing ran",
+                    "trace_id": tid}
+    tier = tier_of(name, args)
     if not approved and caller in ("council", "autonomis") and tier >= 2:
         _intent(name, tier, caller, args, "held")
         return _hold(name, args, tier, caller, ("Lumenis" if caller == "council" else "Autonomis")
