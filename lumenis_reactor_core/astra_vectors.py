@@ -204,7 +204,8 @@ async def search_vectors(query: str, limit: int = 5, min_similarity: float = 0.0
     if not v["ok"]:
         return {"ok": False, "collection": c["collection"], "error": v["error"], "results": []}
     r = await _astra(c["collection"], {"find": {
-        "filter": {"type": {"$nin": sorted(_DREAM_TYPES)}},
+        "filter": {"type": {"$nin": sorted(_DREAM_TYPES)},
+                   "record_class": {"$nin": ["dream", "dream_derived"]}},
         "sort": {"$vector": v["vector"]},
         "projection": {"$vector": 0},
         "options": {"limit": max(1, min(int(limit), 20)), "includeSimilarity": True},
@@ -244,6 +245,8 @@ async def search_legacy(query: str, limit: int = 5) -> dict:
     words = [w for w in re.findall(r"[a-z0-9_]{3,}", query.lower()) if w not in stop]
     scored = []
     for d in r["data"].get("data", {}).get("documents", []):
+        if d.get("type") in _DREAM_TYPES or d.get("record_class") in ("dream", "dream_derived"):
+            continue  # dream material stays out of factual recall, in this collection too
         key = str(d.get("key") or d.get("type") or "")
         val = d.get("value") if d.get("value") is not None else d.get("text") or d.get("content") or ""
         val = val if isinstance(val, str) else str(val)
