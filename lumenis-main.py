@@ -404,6 +404,10 @@ async def handle_chat(ws: WebSocket, msg: dict):
     user_text = msg.get("message", "").strip()
     session_id = msg.get("session_id")
     guest = msg.get("guest") is True
+    # A chat that arrives through the public tunnel without the owner's Cloudflare Access sign-in is a guest
+    # conversation (no tools, no terminal, no keys), whatever the message says about itself.
+    if not guest and not _slash.owner_from_ws(ws.headers, msg):
+        guest = True
     # mode="voice" → always the fast path (future Discord voice / Magpie TTS).
     mode = "voice" if str(msg.get("mode", "")).lower() == "voice" else ""
     learn = msg.get("no_learn") is not True

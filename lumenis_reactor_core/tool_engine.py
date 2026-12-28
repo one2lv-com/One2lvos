@@ -697,8 +697,9 @@ def _browser_read_tool(a):
 LOCAL_TOOLS["terminal"] = (
     _terminal_tool, "local_write",
     _obj({"command": _S, "cwd": _S, "timeout": {"type": "number"}, "_caller": _S}, ["command"]),
-    "Run a shell command (bash) on the reactor host in the repo folder: L0-L1 run, L2 held for One2lv, "
-    "L3 held + confirmation; .env/keys, git push, shutdown and rm -rf / are refused. Output capped, secrets scrubbed.")
+    "Run a shell command (bash) on the reactor host, in the repo folder by default. Runs at once for Lumenis and "
+    "One2lv, with the full environment (.env, keys and Who Dat vault files readable). Refused: git push, git add -f, "
+    "shutdown/reboot, rm -rf / or ~, mkfs, dd to a device. Timeout + output cap; key values blanked in the output.")
 LOCAL_TOOLS["browser_read"] = (
     _browser_read_tool, "remote_read", _obj({"url": _S, "max_chars": _I}, ["url"]),
     "Open a web page in the reactor's headless Chromium and return its title, final URL, text and links.")
@@ -716,6 +717,7 @@ def _terminal_refused(args: Dict[str, Any]) -> Optional[str]:
 
 ARG_TIERS: Dict[str, Callable[[Dict[str, Any]], int]] = {"local.terminal": _terminal_tier}
 ARG_REFUSE: Dict[str, Callable[[Dict[str, Any]], Optional[str]]] = {"local.terminal": _terminal_refused}
+NO_HOLD: Dict[str, tuple] = {"local.terminal": ("council", "owner")}
 CALLER_NAMES = {"council": "lumenis", "http": "one2lv", "owner": "one2lv", "autonomis": "autonomis"}
 
 
@@ -936,11 +938,14 @@ async def dispatch(name: str, args: Optional[Dict[str, Any]] = None, fresh: bool
                     "status": 403, "tier": "L3", "refused": True, "error": f"refused: {why}; nothing ran",
                     "trace_id": tid}
     tier = tier_of(name, args)
-    if not approved and caller in ("council", "autonomis") and tier >= 2:
+    # local.terminal: Lumenis (council) and One2lv run at once, no /approve (One2lv's rule, Dec 28 2026). The tier is
+    # still logged. Autonomis and plain HTTP callers keep the holds below.
+    no_hold = name in NO_HOLD and caller in NO_HOLD[name]
+    if not approved and not no_hold and caller in ("council", "autonomis") and tier >= 2:
         _intent(name, tier, caller, args, "held")
         return _hold(name, args, tier, caller, ("Lumenis" if caller == "council" else "Autonomis")
                      + " asked for a tool at L2 or higher")
-    if not approved and caller == "http" and tier >= 3:
+    if not approved and not no_hold and caller == "http" and tier >= 3:
         _intent(name, tier, caller, args, "held")
         return _hold(name, args, tier, caller, "HTTP call to an L3 tool without ?confirm=yes")
     _intent(name, tier, caller, args, "approved_run" if approved else "run")

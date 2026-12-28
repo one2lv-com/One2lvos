@@ -1,19 +1,21 @@
-"""Lumenis' terminal: shell commands on the reactor host, with One2lv in control.
+"""Lumenis' terminal: shell commands on the reactor host. The reactor is Lumenis' own machine.
 
-Lumenis (the council) and One2lv (lumenis-chat /term, POST /api/lumenis/terminal) run commands through the
-tool engine as the local tool `local.terminal`, so every call goes through the engine's intent log, risk tiers
-and approvals. This module decides the tier of one command, refuses what is never allowed, runs the rest and
-writes an audit line for each attempt.
+Lumenis (the council, in his normal chat replies) and One2lv (lumenis-chat /term, POST /api/lumenis/terminal) run
+commands through the tool engine as the local tool `local.terminal`. One2lv's rules (Dec 28, 2026):
 
-  refused  never runs, not even with approval: rm -rf of / or ~, mkfs, dd to a device, fork bombs, shutdown /
-           reboot / halt / poweroff, git push, anything that names .env, keys, tokens or ~/.ssh, and env dumps
-  L0/L1    read-only or small repo changes (command_tiers.classify): runs at once, logged
-  L2       package installs, service restarts, git pull/commit: held for One2lv's /approve
-  L3       everything else (pipes, redirects, rm, sudo, unknown programs): held, approval + confirmation code
+  * Lumenis may read and use .env, the keys and the Who Dat vault files. His commands run with the reactor's full
+    environment, so the real key values reach the command itself.
+  * Lumenis and One2lv run commands at once: no /approve step for local.terminal (the tier is still worked out
+    and written to the audit log).
+  * Still refused, because they destroy the machine or would put keys on GitHub: rm -rf of / or ~, mkfs, dd onto a
+    device, fork bombs, shutdown / reboot / halt / poweroff, git push, and force-adding ignored files (git add -f).
 
-Commands run with bash in the repo folder (or a folder under it), with a timeout, an output cap, and an
-environment without any variable whose name looks like a secret. Output and the audit log are scrubbed of
-key patterns and of the values in .env, so a secret that is read anyway does not reach the chat or the logs.
+What stays, to protect One2lv's keys rather than to restrict Lumenis:
+  * only the owner reaches it from outside (lumenis-main.py / slash.py: tunnel requests need the Cloudflare Access
+    sign-in, Discord needs the owner's user ID; guests get no tools at all);
+  * key values are blanked in what comes back (chat, Discord, the dream journal) and in the audit log;
+  * every attempt is logged with the time and who ran it (logs/lumenis_terminal.jsonl);
+  * every command has a timeout and an output cap.
 """
 from __future__ import annotations
 
@@ -46,12 +48,8 @@ _REFUSE = [
     (re.compile(r"\b(shutdown|reboot|poweroff|halt)\b|\binit\s+[06]\b|\bsystemctl\s+(poweroff|reboot|halt|kexec|suspend)\b", re.I),
      "shuts down or reboots the machine"),
     (re.compile(r"\bgit\b(\s+-\S+(\s+\S+)?)*\s+push\b", re.I), "git push (pushes go through One2lv, not the terminal)"),
-    (re.compile(r"(\.env\b|\.env\.|env\.master|\.pem\b|\.key\b|id_rsa|id_ed25519|\.ssh\b|\.cloudflared|"
-                r"credentials?\b|secrets?\b|tokens?\b|vault\b|keys?_?pack|who_?dat_?(root|key)|/proc/\S*/environ)", re.I),
-     "touches .env, keys, tokens or other secrets"),
-    (re.compile(r"(^|[;&|]\s*)(env|printenv|export(\s+-p)?|declare\s+-[a-z]*x[a-z]*|set)\s*($|[;&|])", re.I),
-     "dumps environment variables"),
-    (re.compile(r"\bprintenv\b", re.I), "dumps environment variables"),
+    (re.compile(r"\bgit\b(\s+-\S+(\s+\S+)?)*\s+add\b[^|;&]*\s(-f|--force|-[a-z]*f[a-z]*)(\s|$)", re.I),
+     "git add -f (force-adding ignored files such as .env or keys to git)"),
 ]
 
 _SECRET_VAR = re.compile(r"(key|token|secret|passw|credential|auth|cookie|dsn|webhook|private|session)", re.I)
@@ -106,6 +104,16 @@ def _secret_values() -> list:
                         vals.add(v)
         except OSError:
             pass
+    # Who Dat vault files: the private keys and the root key are blanked if a command prints them.
+    wd = Path(os.getenv("WHODAT_HOME", str(Path.home() / ".config" / "one2lvos" / "whodat")))
+    for p in (wd / "identity" / "system.key", wd / "identity" / "owner.key", wd.parent / "whodat-root.key"):
+        try:
+            for line in p.read_text(errors="ignore").splitlines():
+                line = line.strip()
+                if len(line) >= 20 and not line.startswith("-----"):
+                    vals.add(line)
+        except (OSError, ValueError):
+            pass
     _secret_cache.update(at=now, values=sorted(vals, key=len, reverse=True))
     return _secret_cache["values"]
 
@@ -120,7 +128,8 @@ def scrub(text: str) -> str:
 
 
 def _clean_env() -> Dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not _SECRET_VAR.search(k)}
+    """The reactor's full environment (keys included: the reactor is Lumenis' machine), plus terminal settings."""
+    env = dict(os.environ)
     env.update(DEBIAN_FRONTEND="noninteractive", TERM="dumb", LUMENIS_TERMINAL="1", GIT_TERMINAL_PROMPT="0")
     return env
 
@@ -133,17 +142,13 @@ def _cap(text: str, limit: int) -> Tuple[str, bool]:
 
 
 def resolve_cwd(cwd: Optional[str]) -> Path:
-    """The working folder: the repo, or a folder inside it. Anything else is an error."""
+    """The working folder: the repo by default; a relative path is taken under the repo, an absolute one as is."""
     if not cwd:
         return REPO_ROOT
-    p = Path(cwd) if os.path.isabs(cwd) else REPO_ROOT / cwd
-    p = p.resolve()
-    try:
-        p.relative_to(REPO_ROOT)
-    except ValueError:
-        raise PermissionError(f"working folder must be inside the repo ({REPO_ROOT.name}/)")
+    p = Path(os.path.expanduser(cwd))
+    p = (p if p.is_absolute() else REPO_ROOT / p).resolve()
     if not p.is_dir():
-        raise FileNotFoundError(f"no folder {cwd!r} in the repo")
+        raise FileNotFoundError(f"no folder {cwd!r}")
     return p
 
 
@@ -186,7 +191,10 @@ def run(command: str, caller: str = "lumenis", cwd: Optional[str] = None,
     out, err = scrub(out), scrub(err)
     out, cut1 = _cap(out, MAX_OUTPUT * 3 // 4)
     err, cut2 = _cap(err, MAX_OUTPUT // 4)
-    rel = str(folder.relative_to(REPO_ROOT)) if folder != REPO_ROOT else "."
+    try:
+        rel = str(folder.relative_to(REPO_ROOT)) if folder != REPO_ROOT else "."
+    except ValueError:
+        rel = str(folder)
     audit({"caller": caller, "command": command, "cwd": rel, "tier": f"L{tier}", "why": why,
            "decision": "ran", "exit_code": code, "timed_out": timed_out, "duration_s": dur,
            "stdout_chars": len(out), "stderr_chars": len(err), "truncated": cut1 or cut2})

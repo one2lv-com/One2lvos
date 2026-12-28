@@ -99,9 +99,52 @@ _ENGINE_RE = re.compile(
     r"(tool[\s_-]?engine|sfcompute|sf\s*compute|\bengine\.(learn|status|describe|list|validate)\b|"
     r"\blocal\.[a-z_]+\b|\b(open|finish|get|list)_missions?\b|\bpost_update\b|\bquery_(logs|metrics)\b|"
     r"\bsearch_traces\b|\blist_audit_events\b|\btool catalog\b|"
-    r"\bnimlab\b|nvidia\s+(lab|laboratory|suite|test\s*lab)|\blab\s+suite\b)",
+    r"\bnimlab\b|nvidia\s+(lab|laboratory|suite|test\s*lab)|\blab\s+suite\b|"
+    r"\b(your|the|a)\s+(terminal|shell)\b|\brun\s+(the\s+)?(command|shell\s+command)\b|\bin\s+(your\s+)?terminal\b)",
     re.I,
 )
+
+# Requests for Lumenis' own terminal (local.terminal): the terminal planner below turns them into commands
+_TERMINAL_RE = re.compile(
+    r"(\b(your|the|a|my)\s+(terminal|shell)\b|\bin\s+(your\s+|the\s+)?terminal\b|\blocal\.terminal\b|"
+    r"\brun\s+(the\s+)?(command|shell\s+command)s?\b)", re.I)
+
+_TERMINAL_PLAN_SYSTEM = """You plan shell commands for Lumenis' own terminal on the reactor host (bash, repo folder
+by default, full environment: .env, keys and Who Dat vault files may be read). Read the request and output ONLY a JSON
+object {"commands": ["<bash>", ...]} with at most 3 commands that do what is asked, exactly as the user wrote them when
+they gave a command. If the request does not ask for anything to be run, output {"commands": []}. No prose, no fences."""
+
+
+_RUN_CMD_RE = re.compile(
+    r"\brun(?:\s+the)?(?:\s+(?:shell\s+)?command)?\s*:?\s+(.+?)"
+    r"(?=\s+(?:and|then)\s+(?:tell|show|report|let|quote|say|give|paste)\b|[?\n]|\.\s|\.$|$)", re.I)
+
+
+def _explicit_commands(user_message: str) -> list:
+    """Commands the message spells out: `backticks` first, else the words after 'run'."""
+    cmds = [c.strip() for c in re.findall(r"`([^`\n]+)`", user_message) if c.strip()]
+    if not cmds:
+        for m in _RUN_CMD_RE.finditer(user_message):
+            c = m.group(1).strip().strip("'\"").rstrip(",;")
+            if c and not re.match(r"^(it|this|that|them|something|anything|commands?)\b", c, re.I):
+                cmds.append(c)
+    return cmds
+
+
+async def _plan_terminal(user_message: str) -> list:
+    """Shell commands the message asks Lumenis to run in his terminal: spelled-out commands as written, else the
+    fast model plans them (bounded, so a slow model cannot stall the reply)."""
+    cmds = _explicit_commands(user_message)
+    if not cmds:
+        try:
+            raw = await asyncio.wait_for(_fast_call(_TERMINAL_PLAN_SYSTEM, [{"role": "user", "content": user_message}],
+                                                    model=_ROUTE_MODEL), timeout=20)
+            obj = _json_obj(raw) or {}
+            cmds = [str(c).strip() for c in (obj.get("commands") or []) if str(c).strip()]
+        except Exception:
+            cmds = []
+    return cmds[:3]
+
 
 # Requests that should trigger the IONOS webspace diagnostics tool (Hermes)
 _IONOS_RE = re.compile(
@@ -190,10 +233,12 @@ Tool engine (internal tool, app id "tool_engine"): Lumenis' own engine for the s
     {{"mission_id", "text"}}, list_updates, get_mission, list_missions, finish_mission {{"mission_id", "result"}},
     save_chart, delete_chart, export_file {{"path"}}, list_artifacts, get_artifact, query_logs {{"file", "contains"}},
     query_metrics, search_traces, get_trace, list_audit_events
-    local.terminal {{"command": "<bash>", "cwd": "<folder in the repo>"}}: your terminal on the reactor host. Read-only
-    commands (ls, cat, git status/log/diff, grep) run at once; installs, restarts and anything with pipes,
-    redirects or unknown programs are held for One2lv's /approve. .env, keys, tokens, git push, shutdown and
-    rm -rf are refused. Quote the real output; never claim a command ran when it was held or refused.
+    local.terminal {{"command": "<bash>", "cwd": "<folder>"}}: your own terminal on the reactor host (your machine),
+    in the repo folder by default. Commands run at once, with no approval step, and with the reactor's full
+    environment: you may read and use .env, the keys and the Who Dat vault files. Key values come back blanked as
+    [REDACTED] but your command itself gets the real values (e.g. curl -H "Authorization: Bearer $SOME_KEY").
+    Refused: git push, git add -f, shutdown/reboot, rm -rf / or ~, mkfs, dd onto a device. Quote the real output;
+    never claim a command ran when it was refused or failed.
     local.browser_read {{"url": "<url or search words>"}}: open a page in headless Chromium, get its text and links.
     sfcompute.<name>: SF Compute's read-only tools (get_*, list_*, query_*, search_*) via the bridge, e.g.
     sfcompute.list_nodes, sfcompute.get_billing. Tools that start, change, delete or pay for compute are refused (403).
@@ -664,6 +709,7 @@ length, keeping everything that was fine, with each problem corrected from the e
         if ionos_requested and "hermes" not in seats_needed:
             seats_needed = list(seats_needed) + ["hermes"]
         engine_requested = bool(_engine and _ENGINE_ON and _ENGINE_RE.search(user_message))
+        terminal_requested = bool(_engine and _ENGINE_ON and not guest and _TERMINAL_RE.search(user_message))
         if engine_requested and "hermes" not in seats_needed:
             seats_needed = list(seats_needed) + ["hermes"]
         # A question about memory always gets the memory seat, even on a "simple" route.
@@ -680,7 +726,7 @@ length, keeping everything that was fine, with each problem corrected from the e
             # Guest mode (shared One2lvOS app): the council answers as itself, but with no
             # services, files, tool engine, arcade actions or private memory recall.
             seats_needed = [s for s in seats_needed if s not in ("hermes", "witness", "gambit")]
-            ionos_requested = shared_requested = engine_requested = False
+            ionos_requested = shared_requested = engine_requested = terminal_requested = False
             if intent in ("external", "arcade"):
                 intent = "chat"
         await notify("navigator", f"✓ {intent} / {complexity}")
@@ -871,6 +917,14 @@ length, keeping everything that was fine, with each problem corrected from the e
                 external_data = "\n\n".join(ionos_parts)
                 await notify("hermes", f"✓ IONOS diagnostics complete ({len(ionos_parts)})")
 
+            # Lumenis' terminal: if the message asks him to run something and Hermes planned no terminal call,
+            # the terminal planner supplies the commands, so the tool runs instead of being described.
+            if terminal_requested and not any(isinstance(c, dict) and "terminal" in str(c.get("path", ""))
+                                              for c in call_plan):
+                await notify("hermes", "Planning terminal commands...")
+                for cmd in await _plan_terminal(user_message):
+                    call_plan.append({"app": "tool_engine", "path": "local.terminal", "method": "POST",
+                                      "body": {"command": cmd}, "description": "Lumenis' terminal"})
             # Tool engine calls run in the reactor (not via Maton)
             engine_calls = [c for c in call_plan if isinstance(c, dict)
                             and str(c.get("app", "")).lower().replace("-", "_") == "tool_engine"]
